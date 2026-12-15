@@ -94,6 +94,14 @@
         }
       }
     },
+    "database": {
+      "type": "object",
+      "properties": {
+        "secretName": { "type": "string" },
+        "migrationSecretName": { "type": "string" },
+        "devOptDown": { "type": "boolean" }
+      }
+    },
     "extraEnv": { "type": "array" },
     "extraEnvFrom": { "type": "array" },
     "monitoring": {

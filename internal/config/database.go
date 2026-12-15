@@ -11,6 +11,8 @@ type Database struct {
 	User    string
 	SSLMode string
 	CAFile  string
+	// DevOptDown permits db-ssl-mode=disable for local development only.
+	DevOptDown bool
 }
 
 func DefaultDatabase() Database {
@@ -25,7 +27,10 @@ func (c *Database) BindFlags(flags *pflag.FlagSet) {
 		usage("db-name", "PostgreSQL database name; must be desire_store, required"))
 	flags.StringVar(&c.User, "db-username", c.User, usage("db-username", "PostgreSQL login role, required"))
 	flags.StringVar(&c.SSLMode, "db-ssl-mode", c.SSLMode,
-		usage("db-ssl-mode", "PostgreSQL TLS mode: verify-full, required"))
+		usage("db-ssl-mode", "PostgreSQL TLS mode: verify-full; disable only with db-ssl-dev-opt-down, required"))
 	flags.StringVar(&c.CAFile, "db-root-cert-file", c.CAFile,
-		usage("db-root-cert-file", "PEM CA bundle for PostgreSQL server verification, required"))
+		usage("db-root-cert-file", "PEM CA bundle for PostgreSQL server verification, required with verify-full"))
+	flags.BoolVar(&c.DevOptDown, "db-ssl-dev-opt-down", c.DevOptDown,
+		usage("db-ssl-dev-opt-down", "local development only (kind's embedded PostgreSQL): permit db-ssl-mode=disable, "+
+			"a plaintext connection; never set in production"))
 }

@@ -170,16 +170,22 @@ func assertSQLState(t *testing.T, err error, state string) {
 	require.Equal(t, state, pgErr.SQLState())
 }
 
-func TestCommandsRejectUnverifiedTransport(t *testing.T) {
-	f := postgresFixture(t)
-	ca, _, _ := certificates(t, f.opts.Host)
+func buildBinary(ctx context.Context, t *testing.T) string {
+	t.Helper()
 	bin := filepath.Join(t.TempDir(), "desire-store")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
 	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/hyperfleet-desire-store")
 	build.Dir = "../.."
 	out, err := build.CombinedOutput()
 	require.NoError(t, err, "%s", out)
+	return bin
+}
+
+func TestCommandsRejectUnverifiedTransport(t *testing.T) {
+	f := postgresFixture(t)
+	ca, _, _ := certificates(t, f.opts.Host)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	bin := buildBinary(ctx, t)
 
 	const serve = "serve"
 	const ephemeralLoopbackAddr = "127.0.0.1:0"
@@ -242,4 +248,22 @@ func TestCommandsRejectUnverifiedTransport(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMigrateWithDevOptDown(t *testing.T) {
+	f := postgresFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	bin := buildBinary(ctx, t)
+
+	cmd := exec.CommandContext(ctx, bin, "migrate", "--db-host", f.opts.Host, "--db-port", fmt.Sprint(f.opts.Port),
+		"--db-name", f.opts.Name, "--db-username", f.opts.User, "--db-ssl-mode", "disable", "--db-ssl-dev-opt-down")
+	cmd.Env = append(os.Environ(), passwordEnv+"="+migrationPassword)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, string(out), "Desire Store migrations complete")
+
+	var versions int
+	require.NoError(t, f.owner(t).QueryRow(ctx, `SELECT count(*) FROM desire_store.schema_migrations WHERE version = 1`).Scan(&versions))
+	require.Equal(t, 1, versions, "migrate with the opt-down did not record migration 1")
 }

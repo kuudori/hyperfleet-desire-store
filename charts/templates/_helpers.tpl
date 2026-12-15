@@ -90,7 +90,74 @@ Fail the render when the image or a required service setting is unset.
 {{- fail "monitoring.tracing.serviceName must be set when monitoring.tracing.enabled is true" -}}
 {{- end -}}
 {{- end -}}
+{{- include "hyperfleet-desire-store.validateDatabase" . -}}
 {{- include "hyperfleet-desire-store.validateShutdownBudget" . -}}
+{{- end }}
+
+{{/*
+Trimmed string of database.<key>. Takes "root" and "key". A missing map or key
+reads as "": --reuse-values can drop the map, and toString of null is "<nil>".
+*/}}
+{{- define "hyperfleet-desire-store.databaseValue" -}}
+{{- trim (toString (dig .key "" (.root.Values.database | default dict) | default "")) -}}
+{{- end }}
+
+{{/*
+Render "true" when both connection Secrets are set and the chart wires the database.
+*/}}
+{{- define "hyperfleet-desire-store.databaseEnabled" -}}
+{{- if and (include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "secretName")) (include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "migrationSecretName")) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Fail the render on invalid database values, or on extraEnv that sets the
+database connection, which only the two Secrets may supply (ADR-0033).
+*/}}
+{{- define "hyperfleet-desire-store.validateDatabase" -}}
+{{- $runtime := include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "secretName") -}}
+{{- $migration := include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "migrationSecretName") -}}
+{{- $enabled := include "hyperfleet-desire-store.databaseEnabled" . -}}
+{{- if and (or $runtime $migration) (not $enabled) -}}
+{{- fail "database.secretName and database.migrationSecretName must be set together: serve and migrate each connect with their own Secret" -}}
+{{- end -}}
+{{- if and $enabled (eq $runtime $migration) -}}
+{{- fail "database.secretName and database.migrationSecretName must name different Secrets: serve must not receive the schema owner's credential (ADR-0026)" -}}
+{{- end -}}
+{{- if and (include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "devOptDown")) (not $enabled) -}}
+{{- fail "database.devOptDown needs database.secretName and database.migrationSecretName" -}}
+{{- end -}}
+{{- $wired := list "HYPERFLEET_DB_HOST" "HYPERFLEET_DB_PORT" "HYPERFLEET_DB_NAME" "HYPERFLEET_DB_USERNAME" "HYPERFLEET_DB_PASSWORD" "HYPERFLEET_DB_SSL_MODE" "HYPERFLEET_DB_ROOT_CERT_FILE" "HYPERFLEET_DB_SSL_DEV_OPT_DOWN" -}}
+{{- range .Values.extraEnv -}}
+{{- if has (toString .name) $wired -}}
+{{- fail (printf "extraEnv must not set %s. Set database.secretName and database.migrationSecretName, and use database.devOptDown for local development (ADR-0033)." (toString .name)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Database env of one container. Takes "root" (the root context) and "secret".
+The opt-down variable is always set, because env overrides any envFrom source.
+*/}}
+{{- define "hyperfleet-desire-store.databaseEnv" -}}
+{{- $secret := trim (toString .secret) -}}
+{{- $optDown := eq (include "hyperfleet-desire-store.databaseValue" (dict "root" .root "key" "devOptDown")) "true" -}}
+{{- range $name, $key := dict "HYPERFLEET_DB_HOST" "db.host" "HYPERFLEET_DB_NAME" "db.name" "HYPERFLEET_DB_PASSWORD" "db.password" "HYPERFLEET_DB_PORT" "db.port" "HYPERFLEET_DB_USERNAME" "db.user" }}
+- name: {{ $name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret | quote }}
+      key: {{ $key }}
+{{- end }}
+- name: HYPERFLEET_DB_SSL_MODE
+  value: {{ ternary "disable" "verify-full" $optDown }}
+- name: HYPERFLEET_DB_SSL_DEV_OPT_DOWN
+  value: {{ ternary "true" "false" $optDown | quote }}
+{{- if not $optDown }}
+- name: HYPERFLEET_DB_ROOT_CERT_FILE
+  value: /etc/hyperfleet/db-ca/ca.crt
+{{- end }}
 {{- end }}
 
 {{/*

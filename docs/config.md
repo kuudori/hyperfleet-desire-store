@@ -66,14 +66,24 @@ silently ignored.
 | `--db-port` | `HYPERFLEET_DB_PORT` | `5432` | PostgreSQL TCP port, from `1` to `65535`. |
 | `--db-name` | `HYPERFLEET_DB_NAME` | none, required | Must explicitly name `desire_store`. |
 | `--db-username` | `HYPERFLEET_DB_USERNAME` | none, required | The runtime role for `serve` or the provisioned schema owner's login for `migrate`. |
-| `--db-ssl-mode` | `HYPERFLEET_DB_SSL_MODE` | none, required | Must be `verify-full`. |
-| `--db-root-cert-file` | `HYPERFLEET_DB_ROOT_CERT_FILE` | none, required | Readable PEM certificate authority (CA) bundle supplied by the database owner. |
+| `--db-ssl-mode` | `HYPERFLEET_DB_SSL_MODE` | none, required | `verify-full`, or `disable` only with `--db-ssl-dev-opt-down`. An absent, weaker or unsupported mode fails startup. |
+| `--db-root-cert-file` | `HYPERFLEET_DB_ROOT_CERT_FILE` | none, required with `verify-full` | Readable PEM certificate authority (CA) bundle supplied by the database owner. Ignored under the dev opt-down. |
+| `--db-ssl-dev-opt-down` | `HYPERFLEET_DB_SSL_DEV_OPT_DOWN` | `false` | Development only, for kind's embedded PostgreSQL ([ADR-0033](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/adrs/0033-postgres-transport-security.md)). Permits `--db-ssl-mode=disable`, a plaintext connection with no CA. Never set it in production. With `verify-full` it has no effect. |
 | none | `HYPERFLEET_DB_PASSWORD` | none, required | Password for the selected login; supply it through the role's secret, not a flag. |
 
 Both commands require an actual, hostname-verified Transport Layer Security (TLS)
-connection before starting work. PostgreSQL `PG*` variables and password files
-do not supply connection defaults; unset `PGSERVICE` if it is set. After
-replacing the CA bundle, restart `serve` to load it into the connection pool.
+connection before starting work, except under the dev opt-down. PostgreSQL `PG*`
+variables and password files do not supply connection defaults; unset
+`PGSERVICE` if it is set.
+
+**CA rotation and trust reload:** the service reads the CA bundle when it
+connects at startup and does not live-reload it, so restarting the pod is the
+reload. The instance owner rotates in this order: add the new CA to `ca.crt`
+(the bundle may hold more than one CA), restart the Desire Store pods, then
+switch the server certificate. A certificate switched before the bundle is
+updated fails closed. A successful rollout does not prove the new CA is
+trusted; verify it as [ADR-0033](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/adrs/0033-postgres-transport-security.md)
+requires before the switch.
 
 Run `migrate` before `serve`. `migrate` applies pending migrations under an
 advisory lock; rerunning the command against the same database is safe. Keep
@@ -93,7 +103,7 @@ The platform admin provisions the database before either command runs, per [ADR-
 
 The schema must be pre-created and owned by the migration role: `migrate` does not run `CREATE SCHEMA`, so the design's alternative of granting `CREATE` and letting the role create the schema itself is not supported. The ledger's creation transaction also revokes access for the runtime role by name, so both roles must exist before `migrate` runs.
 
-The executable reference for these grants is [`test/integration/roles.sql`](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/test/integration/roles.sql), which the integration suite applies to its ephemeral PostgreSQL. Deployed provisioning and Secret wiring belong to [HYPERFLEET-1828](https://redhat.atlassian.net/browse/HYPERFLEET-1828).
+The executable reference for these grants is [`test/integration/roles.sql`](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/test/integration/roles.sql), which the integration suite applies to its ephemeral PostgreSQL. Provisioning the databases and Secrets in deployed environments belongs to [HYPERFLEET-1828](https://redhat.atlassian.net/browse/HYPERFLEET-1828). The Helm chart reads the Secrets it is given; see the chart README.
 
 ## Example
 

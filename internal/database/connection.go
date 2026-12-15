@@ -24,6 +24,8 @@ import (
 )
 
 const (
+	sslVerifyFull  = "verify-full"
+	sslDisable     = "disable"
 	dbName         = "desire_store"
 	passwordEnv    = "HYPERFLEET_DB_PASSWORD" //nolint:gosec // environment variable name
 	connectTimeout = 5 * time.Second
@@ -79,6 +81,8 @@ func OpenPool(ctx context.Context, opts config.Database, maxConns int) (*pgxpool
 	return pool, nil
 }
 
+var errUnverifiedTransport = errors.New("PostgreSQL requires a single verified TLS connection without fallbacks")
+
 var errRuntimeAccess = errors.New("PostgreSQL schema or runtime access is not ready; check migrate and runtime grants")
 
 func checkRuntimeAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -111,11 +115,14 @@ func connectionConfig(opts config.Database) (*pgxpool.Config, error) {
 	if err := validateConnectionOptions(opts); err != nil {
 		return nil, err
 	}
-	// Make the path absolute so pgx cannot interpret a file named "system"
-	// as a request to trust the machine's certificate pool.
-	caPath, err := filepath.Abs(opts.CAFile)
-	if err != nil {
-		return nil, errors.New("cannot resolve db-root-cert-file")
+	// pgx reads a non-empty sslrootcert even under disable, so the dev opt-down passes none.
+	// An absolute path stops pgx from reading a file named "system" as the system CA pool.
+	caPath := ""
+	if opts.SSLMode == sslVerifyFull {
+		var err error
+		if caPath, err = filepath.Abs(opts.CAFile); err != nil {
+			return nil, errors.New("cannot resolve db-root-cert-file")
+		}
 	}
 	password := os.Getenv(passwordEnv)
 	if password == "" {
@@ -158,13 +165,23 @@ func connectionConfig(opts config.Database) (*pgxpool.Config, error) {
 
 // verifyParsedConnection holds the parsed connection to the service's
 // transport requirements: one TCP endpoint with the requested settings,
-// verified TLS, and no fallbacks.
+// verified TLS, and no fallbacks. Only the dev opt-down (db-ssl-mode=disable)
+// allows a plaintext connection.
 func verifyParsedConnection(c *pgx.ConnConfig, opts config.Database) error {
 	if network, _ := pgconn.NetworkAddress(c.Host, c.Port); network != "tcp" ||
 		c.Host != opts.Host || c.Port != opts.Port || c.Database != dbName || c.User != opts.User ||
-		len(c.Fallbacks) != 0 || c.TLSConfig == nil || c.TLSConfig.InsecureSkipVerify ||
+		len(c.Fallbacks) != 0 {
+		return errUnverifiedTransport
+	}
+	if opts.SSLMode == sslDisable {
+		if c.TLSConfig != nil {
+			return errors.New("PostgreSQL dev opt-down must not configure TLS")
+		}
+		return nil
+	}
+	if c.TLSConfig == nil || c.TLSConfig.InsecureSkipVerify ||
 		c.TLSConfig.RootCAs == nil || c.TLSConfig.ServerName != opts.Host {
-		return errors.New("PostgreSQL requires a single verified TLS connection without fallbacks")
+		return errUnverifiedTransport
 	}
 	return nil
 }
@@ -183,11 +200,22 @@ func validateConnectionOptions(opts config.Database) error {
 	if strings.TrimSpace(opts.User) == "" || strings.ContainsRune(opts.User, 0) {
 		return errors.New("db-username must name a PostgreSQL login role")
 	}
-	if opts.SSLMode != "verify-full" {
-		return errors.New("db-ssl-mode must be verify-full")
-	}
-	if strings.TrimSpace(opts.CAFile) == "" {
-		return errors.New("db-root-cert-file must name a readable PEM CA bundle")
+	switch opts.SSLMode {
+	case sslVerifyFull:
+		if strings.TrimSpace(opts.CAFile) == "" {
+			return errors.New("db-root-cert-file must name a readable PEM CA bundle")
+		}
+	case sslDisable:
+		if !opts.DevOptDown {
+			return errors.New("db-ssl-mode=disable is allowed only with db-ssl-dev-opt-down, " +
+				"which is for local development; use verify-full")
+		}
+	case "require", "verify-ca":
+		return fmt.Errorf("db-ssl-mode %s is weaker than ADR-0033's floor; use verify-full", opts.SSLMode)
+	case "":
+		return errors.New("db-ssl-mode is required; use verify-full")
+	default:
+		return errors.New("db-ssl-mode is not supported; use verify-full")
 	}
 	return nil
 }
