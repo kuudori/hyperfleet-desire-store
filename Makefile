@@ -71,7 +71,7 @@ generate: ## Generate OpenAPI types and client using oapi-codegen
 .PHONY: build
 build: generate ## Build the service binary into bin/
 	CGO_ENABLED=$(CGO_ENABLED) \
-		$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_PATH) ./cmd/$(BINARY_NAME)
+		$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o "$(BINARY_PATH)" ./cmd/$(BINARY_NAME)
 
 .PHONY: run
 run: build ## Run the service locally
@@ -81,9 +81,26 @@ run: build ## Run the service locally
 test: generate ## Run unit tests with the race detector
 	$(GO) test -race -coverprofile=coverage.out ./...
 
+# The HTTP conformance harness drives the real migrate and serve binaries.
+# The recipe builds the binary once per invocation into a temporary
+# directory and hands its absolute path to the tests as BINARY_PATH; a
+# missing or unusable binary fails the harness rather than skipping it.
+# GOWORK=off keeps the build and the tests on the same module surface: the
+# OpenAPI generation uses go tool -modfile, which workspace mode rejects.
+define run-integration-tests
+binDir=$$(mktemp -d "$${TMPDIR:-/tmp}/hf-integration-bin.XXXXXX") && \
+trap 'rm -rf "$$binDir"' EXIT && \
+GOWORK=off $(MAKE) --no-print-directory build BINARY_PATH="$$binDir/$(BINARY_NAME)" && \
+GOWORK=off BINARY_PATH="$$binDir/$(BINARY_NAME)" $(GO) test -v -race -tags=integration -count=1 $(1) ./test/integration/...
+endef
+
 .PHONY: test-integration
-test-integration: generate ## Run integration tests against disposable TLS PostgreSQL (requires Docker)
-	$(GO) test -race -tags=integration -count=1 ./test/integration/...
+test-integration: ## Run integration tests against disposable TLS PostgreSQL (requires Docker)
+	$(call run-integration-tests,)
+
+.PHONY: test-http-conformance
+test-http-conformance: ## Run the HTTP store conformance harness through the public clients
+	$(call run-integration-tests,-run '^TestHTTPStoreConformance$$')
 
 .PHONY: test-all
 test-all: fmt-check vet lint test test-helm ## Run every check a presubmit runs

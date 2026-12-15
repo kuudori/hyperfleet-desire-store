@@ -41,11 +41,30 @@ make build      # bin/hyperfleet-desire-store
 make run        # serve with text logs on :8000, :8080 and :9090; set the required settings first
 make test       # unit tests with the race detector
 make test-integration # conformance and HTTP tests with disposable TLS PostgreSQL; requires Docker
+make test-http-conformance # the HTTP store conformance harness alone; requires Docker
 make lint       # golangci-lint, pinned in tools/go.mod
 make ci-validate  # everything CI runs, except the image build and the integration tests
 ```
 
 `make help` lists every target.
+
+### Testing
+
+`make test-integration` runs the backend conformance suites, the handler and
+listener integration tests, and the HTTP store conformance harness against a
+disposable TLS PostgreSQL container; `make test-http-conformance` runs only
+the harness. Both require a local Docker daemon (Docker Desktop or a
+nested-Podman Prow job) with access to `docker.io/library/postgres:14.25`
+and build the service binary first: the harness starts the real `migrate`
+and `serve` subprocesses and drives them through the public Adapter and
+Applier clients, so nothing is exercised in-process.
+
+The harness runs the shared Applier spec and status conformance suites over
+REST v1. The `DeleteByPrefix` group is excluded and named in the test output:
+REST v1 has no prefix-delete operation, and the contract decision is tracked
+by [HYPERFLEET-1991](https://redhat.atlassian.net/browse/HYPERFLEET-1991).
+The full group runs in the Applier's memory and Redis backend suites and this
+repository's PostgreSQL backend suite.
 
 ### Endpoints
 
@@ -145,11 +164,13 @@ Every change is expected to pass:
 | Konflux PipelineRuns parse | `make validate-tekton` |
 | Helm chart lint, render and assertions | `make test-helm` |
 | Commit message convention | `pre-commit install`, then the `commit-msg` hook |
+| Integration tests | `make test-integration`; required Prow context `ci/prow/presubmits-integration` |
 
-Prow setup is pending in [HYPERFLEET-1918](https://redhat.atlassian.net/browse/HYPERFLEET-1918).
-Once configured, the presubmits will run `make lint`, `make test`, and the
-`hyperfleet-commitlint` check, in line with the [repository creation guidelines](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/docs/repository-creation-guidelines.md).
-Until then, run these checks locally; their Makefile targets do not mean CI is active.
+The required integration presubmit runs `make test-integration` in a
+nested-Podman environment ([Prow configuration](https://github.com/openshift/release/blob/main/ci-operator/config/openshift-hyperfleet/hyperfleet-desire-store/openshift-hyperfleet-hyperfleet-desire-store-main__presubmits.yaml)).
+Branch protection also requires `ci/prow/lint`, `ci/prow/unit`, and
+`ci/prow/validate-commits`; use the pull request checks panel for their current
+results. Run `make ci-validate` locally for the non-integration checks.
 
 ## Container image
 
