@@ -62,6 +62,32 @@ spec:
                 configMapKeyRef:
                   name: {{ include "hyperfleet-desire-store.fullname" . }}
                   key: SHUTDOWN_TIMEOUT
+            {{- with .Values.monitoring.tracing }}
+            - name: HYPERFLEET_TRACING_ENABLED
+              value: {{ .enabled | quote }}
+            {{- if .enabled }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ trim (toString .serviceName) | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ trim (toString .otlpEndpoint) | quote }}
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: {{ .otlpProtocol | quote }}
+            - name: OTEL_TRACES_SAMPLER
+              value: {{ .sampler | quote }}
+            {{- with trim (toString (.samplerArg | default "")) }}
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: {{ . | quote }}
+            {{- end }}
+            - name: OTEL_PROPAGATORS
+              value: {{ .propagators | quote }}
+            - name: K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.namespace.name=$(K8S_NAMESPACE)"
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

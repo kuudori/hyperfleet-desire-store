@@ -38,7 +38,8 @@ type testAPI struct {
 }
 
 type apiOptions struct {
-	store services.Store
+	store  services.Store
+	logger *slog.Logger
 }
 
 // newTestAPI serves the API over the applier memory store, or over the given
@@ -57,7 +58,10 @@ func newTestAPI(t *testing.T, opts ...func(*apiOptions)) *testAPI {
 	}
 	t.Cleanup(validator.Close)
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := options.logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	m := metrics.New("test", "test")
 	service := services.NewDesireService(options.store, services.Options{SweeperIdentity: authtest.SweeperID})
 	handler, err := NewRouter(service, validator, m, logger)

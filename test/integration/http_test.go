@@ -49,8 +49,20 @@ type testAPI struct {
 	metrics *metrics.Metrics
 }
 
-func mountAPI(t *testing.T, pool *pgxpool.Pool, acquire, operation time.Duration) testAPI {
+type mountOptions struct {
+	logger *slog.Logger
+}
+
+func withMountLogger(logger *slog.Logger) func(*mountOptions) {
+	return func(o *mountOptions) { o.logger = logger }
+}
+
+func mountAPI(t *testing.T, pool *pgxpool.Pool, acquire, operation time.Duration, opts ...func(*mountOptions)) testAPI {
 	t.Helper()
+	options := mountOptions{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, opt := range opts {
+		opt(&options)
+	}
 	signer := authtest.NewSigner(t)
 	jwt := signer.Options()
 	cfg := config.Default()
@@ -58,8 +70,7 @@ func mountAPI(t *testing.T, pool *pgxpool.Pool, acquire, operation time.Duration
 	cfg.WristbandJWKSURL, cfg.WristbandJWKSCAFile, cfg.WristbandAlgorithms = jwt.JWKSURL, jwt.JWKSCAFile, jwt.Algorithms
 	cfg.SweeperIdentity, cfg.DBAcquireTimeout, cfg.DBOperationTimeout = authtest.SweeperID, acquire, operation
 	m := metrics.New("test", "test")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler, closeValidator, err := server.NewAPI(t.Context(), cfg, pool, m, logger)
+	handler, closeValidator, err := server.NewAPI(t.Context(), cfg, pool, m, options.logger)
 	require.NoError(t, err)
 	t.Cleanup(closeValidator)
 	return testAPI{Handler: handler, signer: signer, metrics: m}

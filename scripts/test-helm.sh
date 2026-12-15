@@ -315,6 +315,46 @@ out=$(render --set-string "config.dbMaxConcurrency= 5 ")
 assert_line "$out" '  HYPERFLEET_DB_MAX_CONCURRENCY: "5"' "dbMaxConcurrency string value was not trimmed"
 pass "the ConfigMap contains the validated positive integer"
 
+assert_env_entry() {
+  local input="$1" name="$2" expected_line="$3" msg="$4" block
+  block=$(awk -v target="$name" '
+    $0 ~ "^            - name: " target "$" { in_entry=1; next }
+    in_entry && $0 ~ "^            - name: " { exit }
+    in_entry && $0 ~ "^          [a-zA-Z]" { exit }
+    in_entry { print }
+  ' <<<"$input")
+  if ! grep -Fq -- "$expected_line" <<<"$block"; then
+    fail "$msg"
+  fi
+}
+
+run_test "tracing"
+default_out=$(render)
+assert_not_contains "$default_out" "OTEL_EXPORTER_OTLP_ENDPOINT" "tracing endpoint rendered when disabled"
+assert_not_contains "$default_out" "OTEL_SERVICE_NAME" "OTEL_SERVICE_NAME rendered when disabled"
+assert_env_entry "$default_out" "HYPERFLEET_TRACING_ENABLED" 'value: "false"' "HYPERFLEET_TRACING_ENABLED must be false when tracing is off"
+assert_render_fails "monitoring.tracing.otlpEndpoint must be set" --set monitoring.tracing.enabled=true
+assert_render_fails "monitoring.tracing.otlpEndpoint must be set" --set monitoring.tracing.enabled=true --set monitoring.tracing.otlpEndpoint=null
+assert_render_fails "monitoring.tracing.serviceName must be set" --set monitoring.tracing.enabled=true --set monitoring.tracing.otlpEndpoint=http://otel-collector:4317 --set monitoring.tracing.serviceName=
+assert_render_fails "monitoring.tracing.serviceName must be set" --set monitoring.tracing.enabled=true --set monitoring.tracing.otlpEndpoint=http://otel-collector:4317 --set monitoring.tracing.serviceName=null
+traced=$(render --set monitoring.tracing.enabled=true --set monitoring.tracing.otlpEndpoint=http://otel-collector:4317)
+assert_kubeconform "$traced"
+assert_env_entry "$traced" "OTEL_SERVICE_NAME" 'value: "hyperfleet-desire-store"' "default OTEL_SERVICE_NAME wrong"
+assert_env_entry "$traced" "OTEL_EXPORTER_OTLP_ENDPOINT" 'value: "http://otel-collector:4317"' "OTEL_EXPORTER_OTLP_ENDPOINT value wrong"
+assert_env_entry "$traced" "OTEL_EXPORTER_OTLP_PROTOCOL" 'value: "grpc"' "default OTEL_EXPORTER_OTLP_PROTOCOL wrong"
+assert_env_entry "$traced" "OTEL_TRACES_SAMPLER" 'value: "parentbased_always_on"' "default OTEL_TRACES_SAMPLER wrong"
+assert_env_entry "$traced" "OTEL_PROPAGATORS" 'value: "tracecontext,baggage"' "default OTEL_PROPAGATORS wrong"
+assert_env_entry "$traced" "K8S_NAMESPACE" 'fieldPath: metadata.namespace' "K8S_NAMESPACE fieldRef wrong"
+assert_env_entry "$traced" "OTEL_RESOURCE_ATTRIBUTES" 'value: "k8s.namespace.name=$(K8S_NAMESPACE)"' "OTEL_RESOURCE_ATTRIBUTES value wrong"
+assert_not_contains "$traced" 'OTEL_TRACES_SAMPLER_ARG' "OTEL_TRACES_SAMPLER_ARG rendered when empty"
+assert_env_entry "$traced" "HYPERFLEET_TRACING_ENABLED" 'value: "true"' "HYPERFLEET_TRACING_ENABLED must be true when tracing is on"
+traced_ratio=$(render --set monitoring.tracing.enabled=true --set monitoring.tracing.otlpEndpoint=http://otel-collector:4317 \
+  --set monitoring.tracing.sampler=parentbased_traceidratio --set-string monitoring.tracing.samplerArg=0.25)
+assert_env_entry "$traced_ratio" "OTEL_TRACES_SAMPLER_ARG" 'value: "0.25"' "OTEL_TRACES_SAMPLER_ARG value wrong"
+assert_render_fails "otlpProtocol" --set monitoring.tracing.otlpProtocol=invalid
+assert_render_fails "sampler" --set monitoring.tracing.sampler=invalid
+pass "tracing values validate, render HYPERFLEET_TRACING_ENABLED and OTEL_* vars, and pass kubeconform"
+
 run_test "schema"
 # Helm <= 3.18 prints the schema path with dots, newer Helm with slashes.
 if out=$(render --set-string monitoring.serviceMonitor.enabled=false 2>&1); then

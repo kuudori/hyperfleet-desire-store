@@ -240,3 +240,21 @@ monitoring:
   dashboard:
     # -- Create a ConfigMap with the Grafana dashboard (label `grafana_dashboard: "1"`)
     enabled: false
+  # -- OpenTelemetry distributed tracing configuration
+  tracing:
+    # -- Enable OpenTelemetry tracing (`HYPERFLEET_TRACING_ENABLED`) and trace export via OTEL_* environment variables. Also sets `OTEL_RESOURCE_ATTRIBUTES` to `k8s.namespace.name=<release namespace>`
+    enabled: false
+    # -- Service name reported in exported spans (`OTEL_SERVICE_NAME`)
+    serviceName: "hyperfleet-desire-store"
+    # -- OTLP collector endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`); required when `monitoring.tracing.enabled` is true
+    otlpEndpoint: ""
+    # -- OTLP transport protocol (`OTEL_EXPORTER_OTLP_PROTOCOL`): `grpc` or `http/protobuf`
+    otlpProtocol: "grpc"
+    # -- Trace sampler (`OTEL_TRACES_SAMPLER`)
+    sampler: "parentbased_always_on"
+    # -- Optional sampling ratio (`OTEL_TRACES_SAMPLER_ARG`) for ratio-based samplers.
+    # Empty uses the service default.
+    # @default -- `1.0` (service default)
+    samplerArg: ""
+    # -- Comma-separated text map propagators (`OTEL_PROPAGATORS`)
+    propagators: "tracecontext,baggage"

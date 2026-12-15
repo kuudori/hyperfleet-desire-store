@@ -1,28 +1,45 @@
 package handlers
 
 import (
+	"cmp"
 	"log/slog"
 	"net/http"
 
 	hfl "github.com/openshift-hyperfleet/hyperfleet-logger"
-	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/auth"
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/errors"
 )
 
-// traceContext reads the W3C traceparent header and puts its trace ID on the
-// request context, where the logger and problem bodies pick it up.
-func traceContext(next http.Handler) http.Handler {
-	propagator := propagation.TraceContext{}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		if spanContext := trace.SpanContextFromContext(ctx); spanContext.HasTraceID() {
-			ctx = hfl.WithTraceID(ctx, spanContext.TraceID().String())
+// traceRequests starts a server span named after the matched route and puts
+// its trace_id and span_id on the request context.
+func traceRequests(mux *http.ServeMux, next http.Handler) http.Handler {
+	enriched := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			ctx = hfl.WithTraceID(ctx, sc.TraceID().String())
+			ctx = hfl.WithSpanID(ctx, sc.SpanID().String())
+		}
+		if route, ok := matchedRoute(mux, r); ok {
+			trace.SpanFromContext(ctx).SetAttributes(semconv.HTTPRoute(route))
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+
+	return otelhttp.NewHandler(
+		enriched,
+		"hyperfleet-desire-store",
+		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			method := cmp.Or(sanitizedMethod(r.Method), "HTTP")
+			if route, ok := matchedRoute(mux, r); ok {
+				return method + " " + route
+			}
+			return method
+		}),
+	)
 }
 
 // authenticate runs the Wristband validator before next and answers a

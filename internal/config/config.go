@@ -48,6 +48,7 @@ const (
 	envDBMaxConcurrency    = "HYPERFLEET_DB_MAX_CONCURRENCY"
 	envDBAcquireTimeout    = "HYPERFLEET_DB_ACQUIRE_TIMEOUT"
 	envDBOperationTimeout  = "HYPERFLEET_DB_OPERATION_TIMEOUT"
+	envTracingEnabled      = "HYPERFLEET_TRACING_ENABLED"
 )
 
 // Defaults applied when neither a flag nor an environment variable is set.
@@ -104,6 +105,9 @@ type Config struct {
 	DBAcquireTimeout   time.Duration
 	DBOperationTimeout time.Duration
 	DB                 Database
+	// TracingEnabled turns OpenTelemetry tracing on or off, as the tracing
+	// standard defines.
+	TracingEnabled bool
 }
 
 // Default returns the documented defaults. The environment and the flags are
@@ -121,6 +125,7 @@ func Default() Config {
 		DB:                  DefaultDatabase(),
 		DBAcquireTimeout:    time.Second,
 		DBOperationTimeout:  5 * time.Second,
+		TracingEnabled:      true,
 	}
 }
 
@@ -143,6 +148,7 @@ var flagEnv = map[string]string{
 	"db-max-concurrency":     envDBMaxConcurrency,
 	"db-acquire-timeout":     envDBAcquireTimeout,
 	"db-operation-timeout":   envDBOperationTimeout,
+	"tracing-enabled":        envTracingEnabled,
 	"db-host":                "HYPERFLEET_DB_HOST",
 	"db-port":                "HYPERFLEET_DB_PORT",
 	"db-name":                "HYPERFLEET_DB_NAME",
@@ -188,6 +194,8 @@ func (c *Config) BindFlags(flags *pflag.FlagSet) {
 		"maximum time to acquire a database connection")
 	flags.DurationVar(&c.DBOperationTimeout, "db-operation-timeout", c.DBOperationTimeout,
 		"maximum time for all database work in a request")
+	flags.BoolVar(&c.TracingEnabled, "tracing-enabled", c.TracingEnabled,
+		"enable OpenTelemetry tracing")
 	addEnvHelp(flags)
 	c.DB.BindFlags(flags)
 }

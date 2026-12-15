@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -50,6 +51,29 @@ func (w *statusRecorder) Write(b []byte) (int, error) {
 
 func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// matchedRoute returns the path of the ServeMux pattern that matches r.
+func matchedRoute(mux *http.ServeMux, r *http.Request) (string, bool) {
+	_, pattern := mux.Handler(r)
+	if pattern == "" {
+		return "", false
+	}
+	if _, route, found := strings.Cut(pattern, " "); found {
+		return route, true
+	}
+	return pattern, true
+}
+
+// sanitizedMethod returns method if it is a standard HTTP method, or "".
+func sanitizedMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	default:
+		return ""
+	}
+}
+
 // instrument records every request that reaches the data plane, rejected ones
 // included, so it must be the outermost handler. The route label comes from
 // mux.Handler: inner middlewares pass on a copy of the request, so r.Pattern
@@ -59,19 +83,10 @@ func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 func instrument(m *metrics.Metrics, mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := unmatchedPath
-		if _, pattern := mux.Handler(r); pattern != "" {
-			if _, route, found := strings.Cut(pattern, " "); found {
-				path = route
-			} else {
-				path = pattern
-			}
+		if route, ok := matchedRoute(mux, r); ok {
+			path = route
 		}
-		method := otherMethod
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
-			http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
-			method = r.Method
-		}
+		method := cmp.Or(sanitizedMethod(r.Method), otherMethod)
 
 		outcome := &requestOutcome{}
 		recorder := &statusRecorder{ResponseWriter: w}

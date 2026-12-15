@@ -78,6 +78,49 @@ func TestEnvironmentUsesTheFlagSyntax(t *testing.T) {
 	}
 }
 
+func TestTracingEnabledFromTheEnvironment(t *testing.T) {
+	tests := map[string]struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		"unset keeps the default": {"", true, false},
+		"false":                   {"false", false, false},
+		"true":                    {"true", true, false},
+		"invalid":                 {"maybe", false, true},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(envTracingEnabled, tc.value)
+			cfg, err := load(t)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), envTracingEnabled) {
+					t.Fatalf("load() error = %v, want one naming %s", err, envTracingEnabled)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load() error: %v", err)
+			}
+			if cfg.TracingEnabled != tc.want {
+				t.Fatalf("TracingEnabled = %v, want %v", cfg.TracingEnabled, tc.want)
+			}
+		})
+	}
+}
+
+func TestTracingFlagOverridesTheEnvironment(t *testing.T) {
+	t.Setenv(envTracingEnabled, "true")
+	cfg, err := load(t, "--tracing-enabled=false")
+	if err != nil {
+		t.Fatalf("load() error: %v", err)
+	}
+	if cfg.TracingEnabled {
+		t.Fatal("TracingEnabled = true, want the flag's false")
+	}
+}
+
 func TestEnvironmentParsesShutdownTimeout(t *testing.T) {
 	tests := map[string]struct {
 		value string

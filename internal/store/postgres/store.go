@@ -64,7 +64,10 @@ func validLookup(id desire.Identity, typ desire.DesireType) bool {
 
 func selectRecord(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, id desire.Identity) (record, error) {
+}, id desire.Identity) (_ record, retErr error) {
+	ctx, span := startSpan(ctx, opSelect)
+	defer func() { endSpan(span, retErr) }()
+
 	r, err := scanRecord(db.QueryRow(ctx, `SELECT `+columns+` FROM `+table+` WHERE `+identityFilter, argsFor(id)...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return record{}, desire.ErrNotFound
@@ -96,11 +99,14 @@ func (s *Store) GetReadDesire(ctx context.Context, id desire.Identity) (desire.R
 
 func list[T any](ctx context.Context, db dbConn, partition string, typ desire.DesireType,
 	project func(record) T,
-) ([]T, error) {
+) (_ []T, retErr error) {
 	out := []T{}
 	if !fitsText(partition) {
 		return out, nil
 	}
+	ctx, span := startSpan(ctx, opSelect)
+	defer func() { endSpan(span, retErr) }()
+
 	const query = `SELECT ` + columns + ` FROM ` + table + ` WHERE management_cluster = $1 AND type = $2`
 	rows, err := db.Query(ctx, query, partition, string(typ))
 	if err != nil {
@@ -211,7 +217,9 @@ func (s *Store) DeleteByPrefix(ctx context.Context, partition string, sel desire
 		}
 	}
 	return s.transaction(ctx, desire.Identity{ManagementCluster: partition}, true, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, query, args...)
+		spanCtx, span := startSpan(ctx, opDelete)
+		_, err := tx.Exec(spanCtx, query, args...)
+		endSpan(span, err)
 		return err
 	})
 }
@@ -227,7 +235,7 @@ func storeError(err error) error {
 		// PostgreSQL error detail can include row values or other server data.
 		return fmt.Errorf("PostgreSQL operation failed (SQLSTATE %s)", pgErr.SQLState())
 	}
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+	if connErr, ok := errors.AsType[*pgconn.ConnectError](err); ok && connErr != nil {
 		return errors.New("PostgreSQL connection failed")
 	}
 	return err

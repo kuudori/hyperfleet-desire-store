@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/auth"
 	"github.com/openshift-hyperfleet/hyperfleet-desire-store/internal/errors"
 )
@@ -45,6 +48,10 @@ func TestProblemCarriesTheErrorModelFields(t *testing.T) {
 }
 
 func TestProblemCarriesTheTraceID(t *testing.T) {
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(prevProp) })
+
 	a := newTestAPI(t)
 	res := a.do(t, http.MethodGet, desirePath(applyID), a.adapter(t), "", [2]string{"traceparent", traceparent})
 	if got := res.problem(t).TraceID; got != "4bf92f3577b34da6a3ce929d0e0e4736" {

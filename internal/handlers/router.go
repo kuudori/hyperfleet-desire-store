@@ -47,6 +47,6 @@ func NewRouter(
 	handler := notFoundProblems(mux, log)
 	handler = validateRequests(contract, log, handler)
 	handler = authenticate(validator, log, handler)
-	handler = traceContext(handler)
+	handler = traceRequests(mux, handler)
 	return instrument(m, mux, handler), nil
 }

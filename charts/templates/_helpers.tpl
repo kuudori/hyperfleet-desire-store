@@ -82,6 +82,14 @@ Fail the render when the image or a required service setting is unset.
 {{- fail "extraEnv must not set SHUTDOWN_TIMEOUT. Use config.shutdownTimeoutSeconds." -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.monitoring.tracing.enabled -}}
+{{- if not (trim (toString (.Values.monitoring.tracing.otlpEndpoint | default ""))) -}}
+{{- fail "monitoring.tracing.otlpEndpoint must be set when monitoring.tracing.enabled is true" -}}
+{{- end -}}
+{{- if not (trim (toString (.Values.monitoring.tracing.serviceName | default ""))) -}}
+{{- fail "monitoring.tracing.serviceName must be set when monitoring.tracing.enabled is true" -}}
+{{- end -}}
+{{- end -}}
 {{- include "hyperfleet-desire-store.validateShutdownBudget" . -}}
 {{- end }}
 

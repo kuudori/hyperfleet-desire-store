@@ -36,6 +36,7 @@ syntax of its flag, except `SHUTDOWN_TIMEOUT` (see below).
 | `--db-max-concurrency` | `HYPERFLEET_DB_MAX_CONCURRENCY` | none, required | Maximum PostgreSQL connections per service replica. Must be at least `2`. Size it to fit your database's connection budget across all replicas. Each authenticated caller can use at most one fewer connection than this cap. |
 | `--db-acquire-timeout` | `HYPERFLEET_DB_ACQUIRE_TIMEOUT` | `1s` | Positive duration covering admission and connection checkout. |
 | `--db-operation-timeout` | `HYPERFLEET_DB_OPERATION_TIMEOUT` | `5s` | Positive duration covering all database operations and lock waits for one request. |
+| `--tracing-enabled` | `HYPERFLEET_TRACING_ENABLED` | `true` | Enables OpenTelemetry tracing: `true` or `false`. See [Tracing](#tracing). |
 
 The two database timeouts must total at most `25s`. Authentication, validation,
 and database work share the first `25s` of the HTTP response window; the
@@ -117,6 +118,25 @@ HYPERFLEET_DB_PASSWORD="$MIGRATE_PASSWORD" HYPERFLEET_DB_HOST=postgres.hub.svc \
 ```
 
 The database must be provisioned as described in [Database provisioning](#database-provisioning).
+
+## Tracing
+
+`--tracing-enabled` (`HYPERFLEET_TRACING_ENABLED`) turns tracing on or off. When it is `false`, the service creates no spans. It still reads an incoming `traceparent` header, so logs and problem bodies keep the caller's `trace_id`. The Helm chart sets this variable from `monitoring.tracing.enabled`, which defaults to `false`.
+
+When tracing is on, `serve` reads these standard OpenTelemetry environment variables:
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_SERVICE_NAME` | `hyperfleet-desire-store` | Service name attached to exported spans (`service.name`). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Base OTLP collector endpoint. If both endpoint variables are unset, the service still creates spans for `trace_id` and `span_id` correlation. It does not export them, unless `OTEL_TRACES_EXPORTER=console` is set. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Trace-specific OTLP collector endpoint; takes precedence over `OTEL_EXPORTER_OTLP_ENDPOINT`. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | OTLP transport protocol: `grpc` or `http/protobuf`. Unrecognized values log a warning and fall back to `grpc`. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | unset | Trace-specific OTLP transport protocol; takes precedence over `OTEL_EXPORTER_OTLP_PROTOCOL`. |
+| `OTEL_TRACES_EXPORTER` | unset | Set to `console` to export spans to stdout, or `none` to disable trace export. |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Sampler: `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, or `parentbased_traceidratio`. Unrecognized values log a warning and fall back to `parentbased_always_on`. |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sampling ratio (`0.0` to `1.0`) for ratio-based samplers. Invalid values log a warning and fall back to `1.0`. |
+| `OTEL_PROPAGATORS` | `tracecontext,baggage` | Comma-separated text map propagators (for example `none` to ignore incoming `traceparent` headers). |
+| `OTEL_RESOURCE_ATTRIBUTES` | unset | Additional `key=value` resource attributes merged onto the OpenTelemetry resource. |
 
 ## References
 

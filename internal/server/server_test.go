@@ -133,7 +133,7 @@ func TestProbesAndMetricsBeforeInitialization(t *testing.T) {
 	finish := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- s.RunWithStartup(ctx, func(startup context.Context) (http.Handler, func(), error) {
+		done <- s.RunWithStartup(ctx, func(startup context.Context) (http.Handler, func(context.Context), error) {
 			select {
 			case <-finish:
 				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -172,11 +172,11 @@ func TestShutdownBoundsDrainAndDependencyCleanupTogether(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	done := make(chan error, 1)
 	go func() {
-		done <- s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(), error) {
+		done <- s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(context.Context), error) {
 			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 					close(inHandler)
 					<-release
-				}), func() {
+				}), func(context.Context) {
 					close(inClose)
 					<-release
 				}, nil
@@ -490,5 +490,48 @@ func TestRunFailsWhenTheMetricsAddressIsInUse(t *testing.T) {
 	err := server.Run(ctx)
 	if err == nil || !strings.Contains(err.Error(), "metrics listener") {
 		t.Fatalf("Run returned %v, want a metrics listener failure", err)
+	}
+}
+
+func TestRunWithStartup_LateResultStillRunsCleanup(t *testing.T) {
+	apiAddr, healthAddr, metricsAddr := freeAddr(t), freeAddr(t), freeAddr(t)
+	s := New(nil, metricsHandler, Options{
+		Addr: apiAddr, HealthAddr: healthAddr, MetricsAddr: metricsAddr,
+		ShutdownTimeout: 100 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	initStarted := make(chan struct{})
+	releaseInit := make(chan struct{})
+	cleanupCalled := make(chan context.Context, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(context.Context), error) {
+			close(initStarted)
+			<-releaseInit
+			return nil, func(sdCtx context.Context) {
+				cleanupCalled <- sdCtx
+			}, context.Canceled
+		})
+	}()
+
+	<-initStarted
+	cancel()
+	err := <-done
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunWithStartup returned %v, want DeadlineExceeded", err)
+	}
+
+	close(releaseInit)
+	select {
+	case sdCtx := <-cleanupCalled:
+		if sdCtx.Err() == nil {
+			t.Fatal("expected expired shutdown context on late cleanup")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("late startup cleanup callback was abandoned")
 	}
 }

@@ -92,21 +92,22 @@ func New(api, metrics http.Handler, opts Options, log *slog.Logger) *Server {
 // Run starts the three listeners and blocks until ctx is canceled or a listener
 // fails. Canceling ctx starts the graceful shutdown sequence.
 func (s *Server) Run(ctx context.Context) error {
-	return s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(), error) {
+	return s.RunWithStartup(ctx, func(context.Context) (http.Handler, func(context.Context), error) {
 		return s.api.Handler, nil, nil
 	})
 }
 
 type startupResult struct {
 	api   http.Handler
-	close func()
+	close func(context.Context)
 	err   error
 }
 
 // RunWithStartup serves probes and metrics while initializing the API.
 // initialize returns a cleanup function even if startup only partially succeeded.
+// The cleanup function gets the shutdown context, which can already be expired.
 func (s *Server) RunWithStartup(ctx context.Context,
-	initialize func(context.Context) (http.Handler, func(), error),
+	initialize func(context.Context) (http.Handler, func(context.Context), error),
 ) error {
 	failures := make(chan error, 3)
 	if err := s.listen(ctx, "health", s.health, failures); err != nil {
@@ -177,10 +178,10 @@ func (s *Server) RunWithStartup(ctx context.Context,
 	return s.shutdown(result.close)
 }
 
-func waitForStartup(initialized <-chan startupResult) func() {
-	return func() {
+func waitForStartup(initialized <-chan startupResult) func(context.Context) {
+	return func(ctx context.Context) {
 		if result := <-initialized; result.close != nil {
-			result.close()
+			result.close(ctx)
 		}
 	}
 }
@@ -228,7 +229,7 @@ func stop(ctx context.Context, name string, srv *http.Server) error {
 	return fmt.Errorf("stopping the %s listener: %w", name, errors.Join(err, srv.Close()))
 }
 
-func (s *Server) shutdown(closeResources func()) error {
+func (s *Server) shutdown(closeResources func(context.Context)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), s.opts.ShutdownTimeout)
 	defer cancel()
 	drain := ctx
@@ -245,7 +246,7 @@ func (s *Server) shutdown(closeResources func()) error {
 		closed := make(chan struct{})
 		go func() {
 			defer close(closed)
-			closeResources()
+			closeResources(ctx)
 		}()
 		select {
 		case <-closed:

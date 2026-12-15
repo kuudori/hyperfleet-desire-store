@@ -148,6 +148,31 @@
         "dashboard": {
           "type": "object",
           "properties": { "enabled": { "type": "boolean" } }
+        },
+        "tracing": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "serviceName": { "type": "string" },
+            "otlpEndpoint": { "type": "string" },
+            "otlpProtocol": {
+              "type": "string",
+              "enum": ["grpc", "http/protobuf"]
+            },
+            "sampler": {
+              "type": "string",
+              "enum": [
+                "always_on",
+                "always_off",
+                "traceidratio",
+                "parentbased_always_on",
+                "parentbased_always_off",
+                "parentbased_traceidratio"
+              ]
+            },
+            "samplerArg": { "type": "string" },
+            "propagators": { "type": "string" }
+          }
         }
       }
     }
