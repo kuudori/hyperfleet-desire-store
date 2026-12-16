@@ -31,6 +31,30 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- $databaseEnabled := include "hyperfleet-desire-store.databaseEnabled" . }}
+      {{- $dbSecret := include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "secretName") }}
+      {{- $dbMigrationSecret := include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "migrationSecretName") }}
+      {{- $devOptDown := include "hyperfleet-desire-store.databaseValue" (dict "root" . "key" "devOptDown") }}
+      {{- if $databaseEnabled }}
+      initContainers:
+        - name: migrate
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - migrate
+          env:
+            {{- include "hyperfleet-desire-store.databaseEnv" (dict "root" . "secret" $dbMigrationSecret) | trim | nindent 12 }}
+          {{- if not $devOptDown }}
+          volumeMounts:
+            - name: migration-db-ca
+              mountPath: /etc/hyperfleet/db-ca
+              readOnly: true
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- end }}
       containers:
         - name: {{ .Chart.Name }}
           securityContext:
@@ -88,6 +112,12 @@ spec:
               value: "k8s.namespace.name=$(K8S_NAMESPACE)"
             {{- end }}
             {{- end }}
+            {{- if $databaseEnabled }}
+            {{- include "hyperfleet-desire-store.databaseEnv" (dict "root" . "secret" $dbSecret) | trim | nindent 12 }}
+            {{- else }}
+            - name: HYPERFLEET_DB_SSL_DEV_OPT_DOWN
+              value: "false"
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -116,12 +146,31 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if and $databaseEnabled (not $devOptDown) }}
+            - name: db-ca
+              mountPath: /etc/hyperfleet/db-ca
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if and $databaseEnabled (not $devOptDown) }}
+        - name: db-ca
+          secret:
+            secretName: {{ $dbSecret | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: migration-db-ca
+          secret:
+            secretName: {{ $dbMigrationSecret | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

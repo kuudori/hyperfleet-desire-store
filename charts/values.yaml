@@ -169,8 +169,27 @@ config:
     # -- Log output (`stdout` or `stderr`). Empty uses the service default.
     output: ""
 
-# -- Additional environment variables for the container, for example database
-# credentials from a Secret. Use `config.shutdownTimeoutSeconds` to set `SHUTDOWN_TIMEOUT`.
+# -- PostgreSQL connections (ADR-0033). When both Secrets are set, the chart runs
+# `migrate` as an init container. `serve` and `migrate` connect at `verify-full`
+# with the `ca.crt` of their own Secret. When both are empty, the chart renders
+# no database settings and the service fails at startup.
+# @default -- See values.yaml
+database:
+  # -- Secret for the runtime role (`desire_store_app`) that `serve` uses, with
+  # the keys `db.host`, `db.port`, `db.name`, `db.user`, `db.password` and `ca.crt`.
+  # Set it together with `migrationSecretName`.
+  secretName: ""
+  # -- Secret for the schema owner (`desire_store_migrate`) that the `migrate`
+  # init container uses, with the same keys. Set it together with `secretName`.
+  migrationSecretName: ""
+  # -- Local development only (kind's embedded PostgreSQL): connect with
+  # `sslmode=disable` and mount no CA. Needs both Secrets. Never set it in
+  # production. The chart cannot detect production, so values review is the guard.
+  devOptDown: false
+
+# -- Additional environment variables for the container. Use
+# `config.shutdownTimeoutSeconds` to set `SHUTDOWN_TIMEOUT`, and `database` to set
+# the PostgreSQL connection; the chart rejects those variables here.
 extraEnv: []
 
 # -- Additional `envFrom` sources for the container.
@@ -178,10 +197,12 @@ extraEnv: []
 extraEnvFrom: []
 
 # -- Additional volumes for the pod, for example a ConfigMap or Secret that
-# holds the CA bundle `config.wristband.jwksCaFile` points to
+# holds the CA bundle for `config.wristband.jwksCaFile`. Mount it with
+# `extraVolumeMounts`.
 extraVolumes: []
 
-# -- Additional volume mounts for the container
+# -- Additional volume mounts for the container, for example the CA bundle for
+# `config.wristband.jwksCaFile`
 extraVolumeMounts: []
 
 # -- Monitoring integration. Each resource needs the Prometheus Operator CRDs

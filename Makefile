@@ -185,7 +185,7 @@ verify-helm-docs: ## Fail if the chart README is out of date
 
 .PHONY: test-helm
 test-helm: verify-helm-docs ## Lint, render and assert the Helm chart
-	@HELM="$(HELM)" KUBECONFORM="$(call gotool,kubeconform)" ./scripts/test-helm.sh
+	@HELM="$(HELM)" KUBECONFORM="$(call gotool,kubeconform)" YQ="$(call gotool,yq)" ./scripts/test-helm.sh
 
 ##@ Container Images
 

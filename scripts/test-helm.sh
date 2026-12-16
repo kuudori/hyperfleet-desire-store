@@ -8,6 +8,7 @@ HELM="${HELM:-helm}"
 VALUES_FILE="charts/ci/default-values.yaml"
 
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
+YQ="${YQ:-yq}"
 KUBECONFORM_FLAGS=(
   -strict
   -kubernetes-version 1.30.0
@@ -61,6 +62,73 @@ assert_line() {
   local input="$1" line="$2" msg="$3"
   if ! grep -Fxq -- "$line" <<<"$input"; then
     fail "$msg"
+  fi
+}
+
+# pod_query <render> <yq expression> runs the expression on the Deployment's pod spec.
+pod_query() {
+  $YQ eval "select(.kind == \"Deployment\") | .spec.template.spec | $2" - <<<"$1"
+}
+
+# container_env <render> <initContainers|containers> <container> <env name> prints
+# the value, or "<Secret>:<key>" for a Secret reference, of each matching entry.
+container_env() {
+  pod_query "$1" ".$2[] | select(.name == \"$3\") | .env[] | select(.name == \"$4\") |
+    (.value // (.valueFrom.secretKeyRef.name + \":\" + .valueFrom.secretKeyRef.key))"
+}
+
+# container_env_count <render> <initContainers|containers> <container> <env name>
+# prints how many env entries carry the name, so an empty value is not "absent".
+container_env_count() {
+  pod_query "$1" ".$2[] | select(.name == \"$3\") | .env | map(select(.name == \"$4\")) | length"
+}
+
+# container_secrets <render> <initContainers|containers> <container> prints each
+# distinct Secret the container's env refers to.
+container_secrets() {
+  pod_query "$1" ".$2[] | select(.name == \"$3\") | .env[] | .valueFrom.secretKeyRef.name | select(. != null)" | sort -u
+}
+
+# container_mounts <render> <initContainers|containers> <container> prints
+# "<volume>:<path>" for each volume the container mounts.
+container_mounts() {
+  pod_query "$1" ".$2[] | select(.name == \"$3\") | .volumeMounts[] | .name + \":\" + .mountPath"
+}
+
+# pod_volume <render> <volume> prints "<Secret>:<key>:<path>" of a Secret volume.
+pod_volume() {
+  pod_query "$1" ".volumes[] | select(.name == \"$2\") | .secret | .secretName + \":\" + .items[0].key + \":\" + .items[0].path"
+}
+
+# assert_eq <actual> <expected> <message>
+assert_eq() {
+  if [ "$1" != "$2" ]; then
+    fail "$3 (got: ${1:-nothing}; want: $2)"
+  fi
+}
+
+# assert_db_container <render> <initContainers|containers> <container> <Secret> <mode> <opt-down> <mount volume>
+# checks the connection settings of one container. An empty mount volume means
+# no CA file setting and no CA mount.
+assert_db_container() {
+  local out="$1" kind="$2" name="$3" secret="$4" mode="$5" optdown="$6" volume="$7" ca_mounts
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_HOST)" "$secret:db.host" "$name host"
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_PORT)" "$secret:db.port" "$name port"
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_NAME)" "$secret:db.name" "$name database"
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_USERNAME)" "$secret:db.user" "$name user"
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_PASSWORD)" "$secret:db.password" "$name password"
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_SSL_MODE)" "$mode" "$name TLS mode"
+  assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_SSL_DEV_OPT_DOWN)" "$optdown" "$name opt-down"
+  assert_eq "$(container_secrets "$out" "$kind" "$name")" "$secret" "$name Secrets referenced"
+  assert_eq "$(container_env_count "$out" "$kind" "$name" HYPERFLEET_DB_ROOT_CERT_FILE)" "$([ -n "$volume" ] && echo 1 || echo 0)" \
+    "$name CA file variable count"
+  # Any CA volume, whatever its mount path, must be the container's own.
+  ca_mounts=$(container_mounts "$out" "$kind" "$name" | grep -E '^(migration-)?db-ca:' || true)
+  if [ -n "$volume" ]; then
+    assert_eq "$(container_env "$out" "$kind" "$name" HYPERFLEET_DB_ROOT_CERT_FILE)" "/etc/hyperfleet/db-ca/ca.crt" "$name CA file"
+    assert_eq "$ca_mounts" "$volume:/etc/hyperfleet/db-ca" "$name CA mounts"
+  else
+    assert_eq "$ca_mounts" "" "$name CA mounts under the opt-down"
   fi
 }
 
@@ -198,6 +266,91 @@ assert_line "$out" '                  name: db-credentials' "extraEnv secret ref
 assert_line "$out" '                name: db-env' "extraEnvFrom secret was not rendered"
 assert_line "$out" '                name: external-settings' "extraEnvFrom ConfigMap was not rendered"
 pass "the chart owns SHUTDOWN_TIMEOUT and renders additional credential variables"
+
+run_test "database default"
+out=$(render)
+assert_not_contains "$out" "initContainers:" "init container rendered without database Secrets"
+assert_not_contains "$out" "db-ca" "CA volume rendered without database Secrets"
+assert_eq "$(pod_query "$out" '.containers[0].env[].name' | grep -c '^HYPERFLEET_DB_' || true)" "1" "database variables rendered without Secrets"
+assert_eq "$(container_env "$out" containers hyperfleet-desire-store HYPERFLEET_DB_SSL_DEV_OPT_DOWN)" "false" "opt-down pin"
+pass "without database Secrets the chart renders no connection and pins the opt-down off"
+
+run_test "database wiring"
+out=$(render --set database.secretName=rt --set database.migrationSecretName=mig)
+assert_kubeconform "$out"
+assert_eq "$(pod_query "$out" '.initContainers[].name')" "migrate" "init containers"
+assert_eq "$(pod_query "$out" '.initContainers[0].args[]')" "migrate" "init container args"
+assert_eq "$(pod_query "$out" '.containers[0].args[]')" "serve" "main container args"
+assert_db_container "$out" initContainers migrate mig verify-full false migration-db-ca
+assert_db_container "$out" containers hyperfleet-desire-store rt verify-full false db-ca
+assert_eq "$(pod_volume "$out" db-ca)" "rt:ca.crt:ca.crt" "runtime CA volume"
+assert_eq "$(pod_volume "$out" migration-db-ca)" "mig:ca.crt:ca.crt" "migration CA volume"
+pass "each container connects at verify-full with its own Secret and CA"
+
+run_test "database Secret names that look like YAML scalars"
+out=$(render --set-string database.secretName=0123 --set-string database.migrationSecretName=on)
+assert_kubeconform "$out"
+assert_eq "$(pod_query "$out" '.containers[0].env[] | select(.name == "HYPERFLEET_DB_HOST") | .valueFrom.secretKeyRef.name | tag')" "!!str" "runtime Secret name type"
+assert_eq "$(pod_query "$out" '.initContainers[0].env[] | select(.name == "HYPERFLEET_DB_HOST") | .valueFrom.secretKeyRef.name | tag')" "!!str" "migration Secret name type"
+assert_eq "$(pod_query "$out" '.volumes[] | select(.name == "db-ca") | .secret.secretName | tag')" "!!str" "runtime volume Secret type"
+assert_eq "$(pod_query "$out" '.volumes[] | select(.name == "migration-db-ca") | .secret.secretName | tag')" "!!str" "migration volume Secret type"
+assert_eq "$(pod_volume "$out" db-ca)" "0123:ca.crt:ca.crt" "runtime CA volume"
+assert_eq "$(pod_volume "$out" migration-db-ca)" "on:ca.crt:ca.crt" "migration CA volume"
+pass "Secret names are quoted strings in every reference"
+
+run_test "database dev opt-down"
+out=$(render --set database.secretName=rt --set database.migrationSecretName=mig --set database.devOptDown=true)
+assert_kubeconform "$out"
+assert_db_container "$out" initContainers migrate mig disable true ""
+assert_db_container "$out" containers hyperfleet-desire-store rt disable true ""
+assert_eq "$(pod_query "$out" '.volumes[].name')" "tmp" "pod volumes under the opt-down"
+pass "the opt-down disables TLS and mounts no CA in both containers"
+
+run_test "database validation"
+msg="database.secretName and database.migrationSecretName must be set together"
+assert_render_fails "$msg" --set database.secretName=rt
+assert_render_fails "$msg" --set database.migrationSecretName=mig
+assert_render_fails "must name different Secrets" --set database.secretName=mig --set database.migrationSecretName=mig
+assert_render_fails "must name different Secrets" --set database.secretName=mig --set "database.migrationSecretName= mig "
+assert_render_fails "database.devOptDown needs" --set database.devOptDown=true
+pass "one Secret, the same Secret twice, or the opt-down without Secrets fails the render"
+
+run_test "database values set to null"
+assert_render_fails "$msg" --set database.secretName=rt --set database.migrationSecretName=null
+assert_render_fails "$msg" --set database.secretName=null --set database.migrationSecretName=mig
+# A null map is what helm upgrade --reuse-values gives for a release from an older chart.
+for args in "--set database.secretName=null --set database.migrationSecretName=null" "--set database=null"; do
+  # shellcheck disable=SC2086 # split the --set pairs into arguments
+  if ! out=$(render $args 2>&1); then
+    fail "render failed with $args: $out"
+    continue
+  fi
+  assert_not_contains "$out" "initContainers:" "init container rendered with $args"
+  assert_not_contains "$out" "<nil>" "a null value rendered as <nil> with $args"
+done
+pass "a null Secret or a null database map reads as unset"
+
+run_test "database schema"
+# Helm <= 3.18 prints the schema path with dots, newer Helm with slashes. Both
+# Secrets are set so the missing-Secrets check does not fire. Require the path
+# and the type in the message, as a schema rejection prints them.
+if out=$(render --set database.secretName=rt --set database.migrationSecretName=mig \
+  --set-string database.devOptDown=true 2>&1); then
+  fail "render succeeded, expected a schema type error"
+elif grep -Eq 'database[./]devOptDown' <<<"$out" && grep -Fq 'boolean' <<<"$out"; then
+  pass "a quoted devOptDown is rejected by the schema"
+else
+  fail "failure message does not name database.devOptDown and the boolean type: $out"
+fi
+
+run_test "database extraEnv guard"
+for name in HYPERFLEET_DB_SSL_DEV_OPT_DOWN HYPERFLEET_DB_SSL_MODE HYPERFLEET_DB_ROOT_CERT_FILE HYPERFLEET_DB_HOST HYPERFLEET_DB_PASSWORD; do
+  env_json="extraEnv=[{\"name\":\"$name\",\"value\":\"x\"}]"
+  assert_render_fails "extraEnv must not set $name." --set-json "$env_json"
+  assert_render_fails "extraEnv must not set $name." --set-json "$env_json" \
+    --set database.secretName=rt --set database.migrationSecretName=mig
+done
+pass "extraEnv cannot set the database connection, with or without the Secrets"
 
 run_test "replica count"
 out=$(render --set replicaCount=0)

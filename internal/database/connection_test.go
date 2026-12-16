@@ -82,6 +82,9 @@ func TestConnectionConfigRejectsMissingOrUnsafeSettings(t *testing.T) {
 		{"missing user", func(c *config.Database) { c.User = " " }, "db-username"},
 		{"missing TLS mode", func(c *config.Database) { c.SSLMode = "" }, verifiedTLSMode},
 		{"weak TLS mode", func(c *config.Database) { c.SSLMode = "require" }, verifiedTLSMode},
+		{"verify-ca TLS mode", func(c *config.Database) { c.SSLMode = "verify-ca" }, verifiedTLSMode},
+		{"unsupported TLS mode", func(c *config.Database) { c.SSLMode = "verify_full" }, verifiedTLSMode},
+		{"disabled TLS without the opt-down", func(c *config.Database) { c.SSLMode = "disable" }, "db-ssl-dev-opt-down"},
 		{"missing CA bundle", func(c *config.Database) { c.CAFile = "" }, "db-root-cert-file"},
 		{"unreadable CA bundle", func(c *config.Database) { c.CAFile += ".missing" }, "db-root-cert-file"},
 	} {
@@ -128,6 +131,44 @@ func TestStartupErrorKeepsSQLSTATEWithoutServerText(t *testing.T) {
 	if strings.Contains(sanitized.Error(), "password authentication failed") {
 		t.Fatal("expected the server-supplied message to be dropped")
 	}
+}
+
+func TestConnectionConfigDevOptDown(t *testing.T) {
+	t.Run("disable reads no CA and builds no TLS config", func(t *testing.T) {
+		opts := dbTestOptions(t)
+		opts.SSLMode, opts.DevOptDown = "disable", true
+		opts.CAFile += ".missing"
+		t.Setenv("PGSSLROOTCERT", "/missing/inherited-ca.pem")
+		cfg, err := connectionConfig(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ConnConfig.TLSConfig != nil || len(cfg.ConnConfig.Fallbacks) != 0 {
+			t.Fatal("expected one plaintext connection without fallbacks")
+		}
+	})
+	t.Run("verify-full ignores the opt-down", func(t *testing.T) {
+		opts := dbTestOptions(t)
+		opts.DevOptDown = true
+		cfg, err := connectionConfig(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := cfg.ConnConfig
+		if c.TLSConfig == nil || c.TLSConfig.RootCAs == nil || c.TLSConfig.InsecureSkipVerify ||
+			c.TLSConfig.ServerName != opts.Host || len(c.Fallbacks) != 0 {
+			t.Fatal("expected one verified TLS connection")
+		}
+	})
+	t.Run("weaker modes stay rejected with the opt-down", func(t *testing.T) {
+		for _, mode := range []string{"", "require", "verify-ca", "allow", "prefer"} {
+			opts := dbTestOptions(t)
+			opts.SSLMode, opts.DevOptDown = mode, true
+			if _, err := connectionConfig(opts); err == nil || !strings.Contains(err.Error(), "db-ssl-mode") {
+				t.Fatalf("mode %q: expected an error naming db-ssl-mode, got %v", mode, err)
+			}
+		}
+	})
 }
 
 func dbTestOptions(t *testing.T) config.Database {

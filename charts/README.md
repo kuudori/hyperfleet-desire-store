@@ -25,16 +25,13 @@ helm install hyperfleet-desire-store ./charts \
   --set config.wristband.jwksUrl=<url>
 ```
 
-The service also requires its PostgreSQL settings, which the chart does not
-render yet. Before the release can serve: run `migrate` with the schema
-owner's login against the target database, supply the runtime connection
-through `extraEnv` (`HYPERFLEET_DB_HOST`, `HYPERFLEET_DB_PORT`,
-`HYPERFLEET_DB_NAME`, `HYPERFLEET_DB_USERNAME`, `HYPERFLEET_DB_SSL_MODE`,
-`HYPERFLEET_DB_ROOT_CERT_FILE`) and `HYPERFLEET_DB_PASSWORD` through `extraEnvFrom`
-from a Secret, and mount the CA bundle into the container with
-`extraVolumes` and `extraVolumeMounts`. Every setting and
-the `migrate` command are documented in
-[docs/config.md](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/docs/config.md).
+The service also requires PostgreSQL. Set `database.secretName` and
+`database.migrationSecretName` (keys in the values table below). The chart then
+runs `migrate` as an init container and connects at `verify-full`. Without the
+two Secrets, the chart renders no database settings and the service fails at
+startup.
+[docs/config.md](https://github.com/openshift-hyperfleet/hyperfleet-desire-store/blob/main/docs/config.md)
+documents every setting and the `migrate` command.
 
 ## Maintainers
 
@@ -104,10 +101,14 @@ the `migrate` command are documented in
 | config.log.level | string | `""` | Log level (`debug`, `info`, `warn`, `error`). Empty uses the service default. |
 | config.log.format | string | `""` | Log format (`json` or `text`). Empty uses the service default. |
 | config.log.output | string | `""` | Log output (`stdout` or `stderr`). Empty uses the service default. |
-| extraEnv | list | `[]` | Additional environment variables for the container, for example database credentials from a Secret. Use `config.shutdownTimeoutSeconds` to set `SHUTDOWN_TIMEOUT`. |
+| database | object | See values.yaml | PostgreSQL connections (ADR-0033). When both Secrets are set, the chart runs `migrate` as an init container. `serve` and `migrate` connect at `verify-full` with the `ca.crt` of their own Secret. When both are empty, the chart renders no database settings and the service fails at startup. |
+| database.secretName | string | `""` | Secret for the runtime role (`desire_store_app`) that `serve` uses, with the keys `db.host`, `db.port`, `db.name`, `db.user`, `db.password` and `ca.crt`. Set it together with `migrationSecretName`. |
+| database.migrationSecretName | string | `""` | Secret for the schema owner (`desire_store_migrate`) that the `migrate` init container uses, with the same keys. Set it together with `secretName`. |
+| database.devOptDown | bool | `false` | Local development only (kind's embedded PostgreSQL): connect with `sslmode=disable` and mount no CA. Needs both Secrets. Never set it in production. The chart cannot detect production, so values review is the guard. |
+| extraEnv | list | `[]` | Additional environment variables for the container. Use `config.shutdownTimeoutSeconds` to set `SHUTDOWN_TIMEOUT`, and `database` to set the PostgreSQL connection; the chart rejects those variables here. |
 | extraEnvFrom | list | `[]` | Additional `envFrom` sources for the container. Sources in `extraEnvFrom` must not supply `SHUTDOWN_TIMEOUT`. |
-| extraVolumes | list | `[]` | Additional volumes for the pod, for example a ConfigMap or Secret that holds the CA bundle `config.wristband.jwksCaFile` points to |
-| extraVolumeMounts | list | `[]` | Additional volume mounts for the container |
+| extraVolumes | list | `[]` | Additional volumes for the pod, for example a ConfigMap or Secret that holds the CA bundle for `config.wristband.jwksCaFile`. Mount it with `extraVolumeMounts`. |
+| extraVolumeMounts | list | `[]` | Additional volume mounts for the container, for example the CA bundle for `config.wristband.jwksCaFile` |
 | monitoring | object | `{"dashboard":{"enabled":false},"prometheusRule":{"additionalLabels":{},"alerts":{"down":{"for":"5m"},"highErrorRatio":{"for":"10m","minRequestRate":0.1,"threshold":0.05},"highLatency":{"for":"10m","minRequestRate":0.1,"thresholdSeconds":1}},"enabled":false,"namespace":""},"serviceMonitor":{"enabled":false,"honorLabels":true,"interval":"30s","labels":{},"metricRelabeling":[],"namespace":"","namespaceSelector":{},"scrapeTimeout":"10s"},"tracing":{"enabled":false,"otlpEndpoint":"","otlpProtocol":"grpc","propagators":"tracecontext,baggage","sampler":"parentbased_always_on","samplerArg":"","serviceName":"hyperfleet-desire-store"}}` | Monitoring integration. Each resource needs the Prometheus Operator CRDs or a Grafana dashboard sidecar from the monitoring stack. |
 | monitoring.serviceMonitor | object | `{"enabled":false,"honorLabels":true,"interval":"30s","labels":{},"metricRelabeling":[],"namespace":"","namespaceSelector":{},"scrapeTimeout":"10s"}` | ServiceMonitor for Prometheus Operator scrape configuration |
 | monitoring.serviceMonitor.enabled | bool | `false` | Create a ServiceMonitor for the metrics port |
